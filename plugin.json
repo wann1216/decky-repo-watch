@@ -1,0 +1,14 @@
+{
+  "name": "开源更新查询",
+  "author": "wann",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": [
+      "monitoring",
+      "developer"
+    ],
+    "description": "Watch open-source repositories and show which ones have new commits.",
+    "image": ""
+  }
+}
