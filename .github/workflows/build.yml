@@ -1,0 +1,117 @@
+name: build-release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（如 1.2.0，不带 v）'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # 前端用 rollup 打包，后端 main.py 直接跑，x86 runner 够用
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 计算版本号
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            V="${{ inputs.version }}"
+          else
+            V="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "版本: $V"
+
+      - name: 安装前端依赖
+        run: |
+          # 仓库没有 package-lock.json，用 install；@decky/* 的 peer 依赖较松，加 --legacy-peer-deps 免得卡住
+          npm install --legacy-peer-deps --no-audit --no-fund
+
+      - name: 构建前端（rollup → dist/index.js）
+        run: |
+          npm run build
+          echo "--- dist ---"
+          ls -la dist/
+          test -s dist/index.js || { echo "[RED] dist/index.js 没生成"; exit 1; }
+          head -c 200 dist/index.js; echo
+
+      - name: 校验插件元数据
+        run: |
+          python3 - <<'EOF'
+          import json, sys
+          p = json.load(open("plugin.json", encoding="utf-8"))
+          print("  name:", p.get("name"))
+          print("  author:", p.get("author"))
+          print("  api_version:", p.get("api_version"))
+          for k in ("name", "author", "api_version"):
+              if k not in p:
+                  sys.exit("[RED] plugin.json 缺少 %s" % k)
+          # main.py 是后端入口，Decky 会 import 它
+          import os
+          if not os.path.isfile("main.py"):
+              sys.exit("[RED] 缺少 main.py（Decky 后端入口）")
+          print("  main.py:", os.path.getsize("main.py"), "字节")
+          EOF
+
+      - name: 打 Decky 插件包
+        run: |
+          set -e
+          V="${{ steps.ver.outputs.version }}"
+          NAME="$(python3 -c "import json;print(json.load(open('plugin.json'))['name'])" 2>/dev/null || echo repo-watch)"
+          DIR="repo-watch"          # zip 里套一层目录，解压到 ~/homebrew/plugins/ 即可
+          rm -rf "$DIR" "repo-watch.zip"
+
+          mkdir -p "$DIR"
+          cp plugin.json main.py package.json "$DIR"/
+          cp -a dist "$DIR"/
+          # 可选：readme 带一份，方便在插件页看
+          [ -f README.md ] && cp README.md "$DIR"/
+
+          # 不要把 node_modules / src / 构建配置带进去
+          ls -la "$DIR"
+          zip -r "repo-watch.zip" "$DIR" -x '*/node_modules/*' -x '*/.git/*'
+          unzip -l "repo-watch.zip"
+          echo "插件名（展示用）: $NAME"
+          ls -lh "repo-watch.zip"
+
+      - name: 校验
+        run: |
+          sha256sum repo-watch.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: v${{ steps.ver.outputs.version }}
+          generate_release_notes: true
+          files: |
+            repo-watch.zip
+            SHA256SUMS.txt
+          body: |
+            ## 开源更新查询（decky-repo-watch）v${{ steps.ver.outputs.version }}
+
+            Decky Loader 插件：监控开源仓库的新提交与发布。
+
+            ### 安装
+
+            1. 下载 `repo-watch.zip`
+            2. 解压，把 `repo-watch/` 整个目录放进掌机的 `~/homebrew/plugins/`
+            3. 重启 Decky Loader（或在 Decky 设置里重载插件）
+
+            或用 Decky 的「开发者模式 → 从 URL 安装插件」，填本 Release 的 zip 直链。
+
+            校验见 `SHA256SUMS.txt`。
